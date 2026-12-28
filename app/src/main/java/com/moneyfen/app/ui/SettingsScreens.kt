@@ -138,6 +138,8 @@ fun SettingsScreen(snap: Snapshot) {
                 SwitchRow(tr("Ask how much to save when salary arrives", "اسألني هحوش كام لما المرتب ينزل"), null, prefs.askSalary) { prefs.askSalary = it }
                 SwitchRow(tr("Ask about money from a new name", "اسألني على الفلوس اللي جاية من اسم جديد"),
                     tr("Income, a repayment, or not income?", "دخل ولا سداد ولا مش دخل؟"), prefs.askIncoming, help = "decide") { prefs.askIncoming = it }
+                SwitchRow(tr("Ask about every transfer out", "اسألني على كل تحويل خارج"),
+                    tr("Expense, a person, or another account of mine?", "مصروف ولا سلفة ولا لحساب تاني ليا؟"), prefs.askOutgoing, help = "decide") { prefs.askOutgoing = it }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(prefs.salaryMode == "PERCENT", { prefs.salaryMode = "PERCENT" }, { Text(tr("Percent", "نسبة") + " ${prefs.savingsPercent}%") })
                     FilterChip(prefs.salaryMode == "FIXED", { prefs.salaryMode = "FIXED" }, { Text(tr("Fixed amount", "مبلغ ثابت")) })
@@ -354,7 +356,7 @@ fun RulesScreen(snap: Snapshot) {
                 if (pattern.isNotBlank()) scope.launch {
                     repo.saveRule(r.copy(pattern = pattern.trim(), categoryId = cat, renameTo = rename.ifBlank { null }, exclude = exclude,
                         priority = priority.toIntOrNull() ?: r.priority, savePercent = parseNum(savePct),
-                        autoAction = auto?.name, autoAccountId = if (auto == com.moneyfen.core.AutoAction.REPAID) r.autoAccountId else null))
+                        autoAction = auto?.name, autoAccountId = r.autoAccountId.takeIf { auto?.name == r.autoAction }))
                 }
                 editing = null
             }) { Text(tr("Save", "حفظ")) } },

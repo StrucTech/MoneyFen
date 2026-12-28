@@ -19,6 +19,7 @@ import com.moneyfen.app.data.monthRange
 import com.moneyfen.app.ui.MainActivity
 import com.moneyfen.app.ui.L
 import com.moneyfen.app.ui.fmt
+import com.moneyfen.core.TxKind
 import kotlinx.coroutines.flow.first
 
 object Notifier {
@@ -71,7 +72,7 @@ object Notifier {
                 .setContentIntent(open(ctx)).setAutoCancel(true)
             if (t.needsReview && kindOf(t).direction > 0 && cat?.categoryType != CategoryType.INCOME) {
                 // Money in from a new name: income, repayment, or just money in?
-                b.setContentText(if (ar) "دخل ولا سداد ولا مش دخل؟" else "Income, a repayment, or not income?")
+                b.setContentText(if (ar) "دخل ولا سداد ولا سلفة ولا من حساب تاني ليك؟" else "Income, a repayment, borrowed, or from your own account?")
                 b.addAction(0, if (ar) "مش دخل" else "Not income", reviewIntent(ctx, t.id, ReviewReceiver.NOT_INCOME))
                 b.addAction(0, if (ar) "اختار…" else "Choose…", open(ctx))
             } else if (t.needsReview && kindOf(t).direction > 0) {
@@ -79,6 +80,10 @@ object Notifier {
                 b.setContentText((if (ar) "هتحوش كام منهم؟ المقترح " else "How much to save? Suggested ") + fmt(sug))
                 b.addAction(0, (if (ar) "حوّش " else "Save ") + fmt(sug), reviewIntent(ctx, t.id, ReviewReceiver.SAVE_DEFAULT))
                 b.addAction(0, if (ar) "حوّش الكل" else "Save all", reviewIntent(ctx, t.id, ReviewReceiver.SAVE_ALL))
+                b.addAction(0, if (ar) "اختار…" else "Choose…", open(ctx))
+            } else if (t.needsReview && kindOf(t) == TxKind.TRANSFER_OUT) {
+                b.setContentText(if (ar) "مصروف ولا سلفة ولا لحساب تاني ليك؟" else "An expense, a person, or another account of yours?")
+                b.addAction(0, if (ar) "مصروف ليا" else "My expense", reviewIntent(ctx, t.id, ReviewReceiver.ALL))
                 b.addAction(0, if (ar) "اختار…" else "Choose…", open(ctx))
             } else if (t.needsReview) {
                 b.setContentText((if (ar) "كام منهم صرف فعلاً؟ " else "How much was really spent? ") + listOf(catName, bal).filter { it.isNotBlank() }.joinToString(" | "))

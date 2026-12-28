@@ -17,7 +17,8 @@ enum class AccountType(val liability: Boolean, val emoji: String, val en: String
     CERTIFICATE(false, "📜", "Certificate", "شهادة"),
     DEPOSIT(false, "🔒", "Deposit", "وديعة"),
     INVESTMENT(false, "📈", "Investment", "استثمار"),
-    LENT(false, "🤝", "Money I lent", "فلوس ليا عند حد"),
+    /** One running balance per person: + they owe me, − I owe them. */
+    LENT(false, "🤝", "Lent / borrowed", "سلف مع الناس"),
     BORROWED(true, "🧾", "Money I owe", "فلوس عليا لحد"),
     OTHER_ASSET(false, "📦", "Other asset", "أصل آخر"),
     OTHER_LIABILITY(true, "⚠️", "Other debt", "دين آخر");
@@ -130,7 +131,7 @@ data class RuleEntity(
     val savePercent: Double? = null,
     /** "Always do this" instead of asking: an [com.moneyfen.core.AutoAction] name (null = ask). */
     val autoAction: String? = null,
-    /** For REPAID: the "owed to me" account to use (null = find / create one by the name). */
+    /** For REPAID: the person's account (null = find / create one by the name). For INTERNAL: my other account. */
     val autoAccountId: Long? = null,
 )
 

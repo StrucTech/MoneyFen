@@ -88,18 +88,21 @@ data class Snapshot(
         !it.account.archived && it.account.accountType in setOf(AccountType.BANK, AccountType.CASH, AccountType.WALLET, AccountType.CREDIT_CARD)
     }
 
-    data class Safe(val cash: Double, val reserved: Double, val cardDebt: Double, val owed: Double = 0.0) {
+    data class Safe(val cash: Double, val reserved: Double, val cardDebt: Double, val owed: Double = 0.0, val iOwe: Double = 0.0) {
         val free get() = cash + owed - reserved
-        val safe get() = free - cardDebt
+        val safe get() = free - cardDebt - iOwe
     }
 
-    /** Money I can spend without ending up in debt: free balances (after goals) minus credit card debt. */
+    /** Money I can spend without ending up in debt: free balances (after goals) minus credit card debt and what I owe people. */
     fun safeToSpend(): Safe {
         var cash = 0.0; var reserved = 0.0; var debt = 0.0; var owed = 0.0
         if (includeLent) for (av in owedToMe) {
             if (av.account.id in safeExclude || !av.account.includeInNetWorth) continue
             owed += maxOf(0.0, av.balanceEgp)
         }
+        // What I owe always counts, whether or not receivables do
+        val iOwe = accounts.filter { !it.account.archived && it.account.id !in safeExclude &&
+            (it.account.accountType == AccountType.LENT || it.account.accountType == AccountType.BORROWED) }.sumOf { maxOf(0.0, -it.balanceEgp) }
         for (av in safeCandidates()) {
             if (av.account.id in safeExclude) continue
             if (av.account.accountType == AccountType.CREDIT_CARD) debt += maxOf(0.0, -av.balanceEgp)
@@ -108,7 +111,7 @@ data class Snapshot(
                 reserved += reserved(av.account.id)  // goal.saved is always EGP
             }
         }
-        return Safe(cash, reserved, debt, owed)
+        return Safe(cash, reserved, debt, owed, iOwe)
     }
 
     data class Daily(val allowance: Double, val spentToday: Double, val daysLeft: Int, val periodEnd: Long, val safeNow: Double = 0.0, val bigToday: Double = 0.0) {
@@ -139,7 +142,7 @@ data class Snapshot(
         return Daily(allowance, spent, daysLeft, end, safeNow, bigToday)
     }
 
-    /** Receivables: what people / clients owe me. */
+    /** People / clients with a running balance: + they owe me, − I owe them. */
     val owedToMe: List<AccountView> get() = accounts.filter { it.account.accountType == AccountType.LENT && !it.account.archived }
 
     /** Total put into goals in a period (minus taken out). */
@@ -149,6 +152,18 @@ data class Snapshot(
 
     fun goalCurrent(g: GoalEntity): Double =
         if (g.wholeAccount && g.accountId != null) accountById[g.accountId]?.balanceEgp ?: 0.0 else g.saved
+
+    data class Gap(val tx: TxEntity, val account: AccountEntity, val amount: Double)
+
+    /** This month's bank differences worth asking about, newest first. */
+    fun openGaps(ignored: Set<Long>): List<Gap> {
+        val (from, _) = monthRange()
+        return accounts.filter { !it.account.archived && !it.account.isHolding }.flatMap { av ->
+            Repository.history(av.account, txs, usdRate).mapNotNull { (t, p) ->
+                if (t == null || p.time < from || abs(p.gap) < 10 || t.id in ignored) null else Gap(t, av.account, p.gap)
+            }
+        }.sortedByDescending { it.tx.time }
+    }
 
     fun categoryOf(t: TxEntity): CategoryEntity? = t.categoryId?.let { categoryById[it] }
 
@@ -219,6 +234,9 @@ sealed class IngestResult {
 }
 
 const val REIMBURSED = "reimbursed"
+/** Other side of a transfer between my accounts, created by the app. */
+const val MOVED = "moved"
+const val GAP = "bank difference"
 
 private data class Base4(val a: List<AccountEntity>, val t: List<TxEntity>, val c: List<CategoryEntity>, val al: List<GoalAllocEntity>)
 const val FEE = "fee"
@@ -445,7 +463,9 @@ class Repository(val ctx: Context, val db: AppDb, val prefs: Prefs) {
         val rule = if (ruleable) rules.firstOrNull {
             (it.categoryId != null || !it.renameTo.isNullOrBlank() || it.exclude) && RuleMatcher.matches(it.pattern, t.party)
         } else null
-        val catId = rule?.categoryId ?: cats.firstOrNull { it.key == defaultCategoryKey(k) }?.id
+        // "Always spent for me" is about money sent to that name, not money they send back
+        val ruleCat = rule?.categoryId?.takeUnless { k == TxKind.TRANSFER_IN && rule.autoAction == AutoAction.MINE.name }
+        val catId = ruleCat ?: cats.firstOrNull { it.key == defaultCategoryKey(k) }?.id
         return t.copy(
             categoryId = catId,
             party = rule?.renameTo?.takeIf { it.isNotBlank() } ?: t.party,
@@ -492,6 +512,15 @@ class Repository(val ctx: Context, val db: AppDb, val prefs: Prefs) {
         Unit
     }
 
+    /** The goal a transfer between my accounts is for. [isNew] = adds to its savings; otherwise money already saved just moved. */
+    data class GoalPart(val goalId: Long, val isNew: Boolean)
+
+    private suspend fun goalFollowsLocked(part: GoalPart, from: Long, to: Long, t: TxEntity) {
+        val g = db.goals().all().firstOrNull { it.id == part.goalId } ?: return
+        val egp = convert(t.amount, t.currency, "EGP")
+        if (part.isNew) moveGoal(g, egp, note = t.party, accountId = to) else moveGoalBetweenLocked(g, from, to, egp)
+    }
+
     /** Manual + / - on a goal, logged in history. [accountId] = which account the money is added to / taken from. */
     suspend fun moveGoal(g: GoalEntity, delta: Double, note: String? = null, accountId: Long? = null) {
         val newSaved = maxOf(0.0, g.saved + delta)
@@ -520,19 +549,21 @@ class Repository(val ctx: Context, val db: AppDb, val prefs: Prefs) {
     }
 
     /** Move part of a goal's money from one account to another (the goal's total doesn't change). Returns the amount moved. */
-    suspend fun moveGoalBetween(g: GoalEntity, from: Long, to: Long, amount: Double): Double = mutex.withLock {
-        if (from == to || g.accountId == null || g.wholeAccount) return@withLock 0.0
+    suspend fun moveGoalBetween(g: GoalEntity, from: Long, to: Long, amount: Double): Double = mutex.withLock { moveGoalBetweenLocked(g, from, to, amount) }
+
+    private suspend fun moveGoalBetweenLocked(g: GoalEntity, from: Long, to: Long, amount: Double): Double {
+        if (from == to || g.accountId == null || g.wholeAccount) return 0.0
         val allocs = db.goalAllocs().forGoal(g.id).associateBy { it.accountId }
         val mainPart = g.saved - allocs.values.filter { it.accountId != g.accountId }.sumOf { it.amount }
         val available = if (from == g.accountId) mainPart else allocs[from]?.amount ?: 0.0
         val amt = minOf(amount, maxOf(0.0, available))
-        if (amt <= 0.004) return@withLock 0.0
+        if (amt <= 0.004) return 0.0
         if (from != g.accountId) db.goalAllocs().upsert(GoalAllocEntity(g.id, from, (allocs[from]?.amount ?: 0.0) - amt))
         if (to != g.accountId) db.goalAllocs().upsert(GoalAllocEntity(g.id, to, (allocs[to]?.amount ?: 0.0) + amt))
         val names = db.accounts().all().associate { it.id to it.name }
         db.goalMoves().insert(GoalMoveEntity(goalId = g.id, amount = 0.0, note = "${names[from]} → ${names[to]}: ${"%.2f".format(amt)}"))
         normalizeAllocs(g.id)
-        amt
+        return amt
     }
 
     private fun shouldReview(k: TxKind): Boolean =
@@ -541,13 +572,15 @@ class Repository(val ctx: Context, val db: AppDb, val prefs: Prefs) {
     private suspend fun insertParsed(sender: String, p: ParsedSms, time: Long, body: String, h: String, forced: Long?, live: Boolean): TxEntity {
         val acc = resolveAccount(sender, p, forced)
         val rules = db.rules().all(); val cats = db.categories().all()
-        val known = rules.any { (it.categoryId != null || it.autoAction != null) && RuleMatcher.matches(it.pattern, p.party) }
+        val auto = DecisionRules.pick(rules.mapNotNull { r -> AutoAction.parse(r.autoAction)?.let { AutoRule(r.pattern, it) } }, p.party, p.kind.direction)
+        val known = if (auto != null) auto == AutoAction.INCOME
+            else rules.any { it.categoryId != null && it.autoAction == null && RuleMatcher.matches(it.pattern, p.party) }
         var t = TxEntity(
             accountId = acc.id, time = time, amount = p.amount, currency = p.currency, kind = p.kind.name,
             party = p.party, reference = p.reference, balanceAfter = p.balanceAfter, availableAfter = p.availableAfter,
             smsHash = h, smsBody = body,
             needsReview = live && (shouldReview(p.kind) || saveRuleFor(p.kind, p.party, rules) != null || (p.kind == TxKind.SALARY && prefs.askSalary) ||
-                (prefs.askIncoming && DecisionRules.askIncoming(p.kind, p.party, known))),
+                (prefs.askIncoming && DecisionRules.askIncoming(p.kind, known)) || (prefs.askOutgoing && DecisionRules.askOutgoing(p.kind))),
         )
         t = categorize(t, rules, cats)
         t = t.copy(id = db.txs().upsert(t))
@@ -555,6 +588,9 @@ class Repository(val ctx: Context, val db: AppDb, val prefs: Prefs) {
         t = matchRefund(t)
         t = matchCardPayment(t, cats)
         t = atmToCash(t, cats)
+        t = matchMoved(t, cats)
+        // Paired by the app itself (card payment): nothing left to ask
+        if (t.needsReview && t.linkedTxId != null) t = t.copy(needsReview = false).also { db.txs().upsert(it) }
         // "Always do this with <name>": decide by itself instead of asking
         if (t.needsReview) {
             val rule = autoRuleFor(t, rules)
@@ -579,19 +615,28 @@ class Repository(val ctx: Context, val db: AppDb, val prefs: Prefs) {
      * and it is applied right away to the other waiting transactions of that name.
      * INCOME keeps the transaction waiting for the "how much to save" step ([saveFromIncome] finishes it).
      */
-    suspend fun decide(txId: Long, action: AutoAction, always: Boolean, lentAccountId: Long? = null, newLentName: String? = null) = mutex.withLock {
+    suspend fun decide(txId: Long, action: AutoAction, always: Boolean, accountId: Long? = null, newLentName: String? = null,
+                       categoryId: Long? = null, goal: GoalPart? = null) = mutex.withLock {
         val t = db.txs().get(txId) ?: return@withLock
-        val done = applyDecisionLocked(t, action, lentAccountId, newLentName, auto = false)
+        val done = applyDecisionLocked(t, action, accountId, newLentName, auto = false, categoryId = categoryId)
+        if (action == AutoAction.INTERNAL && goal != null && accountId != null) {
+            val out = kindOf(t).direction < 0
+            goalFollowsLocked(goal, if (out) t.accountId else accountId, if (out) accountId else t.accountId, t)
+        }
         val party = t.party?.trim()
         if (!always || party.isNullOrBlank()) return@withLock
-        val lentId = if (action == AutoAction.REPAID) db.txs().byLinked(done.id).firstOrNull { it.note == REIMBURSED }?.accountId else null
-        saveAutoRuleLocked(party, action, lentId)
+        val other = when (action) {
+            AutoAction.REPAID -> db.txs().byLinked(done.id).firstOrNull { it.note == REIMBURSED }?.accountId
+            AutoAction.INTERNAL -> accountId
+            else -> null
+        }
+        saveAutoRuleLocked(party, action, other, categoryId)
         val dir = kindOf(t).direction
         db.txs().all().filter { it.needsReview && it.id != t.id && kindOf(it).direction == dir && RuleMatcher.matches(party, it.party) }
-            .forEach { applyDecisionLocked(it, action, lentId, null, auto = true) }
+            .forEach { applyDecisionLocked(it, action, other, null, auto = true, categoryId = categoryId) }
     }
 
-    private suspend fun saveAutoRuleLocked(party: String, action: AutoAction, lentId: Long?) {
+    private suspend fun saveAutoRuleLocked(party: String, action: AutoAction, otherAccountId: Long?, categoryId: Long?) {
         val all = db.rules().all()
         val existing = all.firstOrNull { it.pattern.equals(party, true) }
         val cats = db.categories().all()
@@ -599,7 +644,7 @@ class Repository(val ctx: Context, val db: AppDb, val prefs: Prefs) {
         val incomeCat = if (action == AutoAction.INCOME && existing?.categoryId?.let { id -> cats.firstOrNull { it.id == id }?.categoryType } != CategoryType.INCOME)
             incomeCategory(cats) else existing?.categoryId
         val base = existing ?: RuleEntity(pattern = party, priority = (all.maxOfOrNull { it.priority } ?: 0) + 1)
-        db.rules().upsert(base.copy(autoAction = action.name, autoAccountId = lentId, categoryId = incomeCat))
+        db.rules().upsert(base.copy(autoAction = action.name, autoAccountId = otherAccountId, categoryId = categoryId ?: incomeCat))
     }
 
     private fun incomeCategory(cats: List<CategoryEntity>): Long? =
@@ -613,14 +658,17 @@ class Repository(val ctx: Context, val db: AppDb, val prefs: Prefs) {
         return lent.firstOrNull { word != null && it.name.contains(word, true) }?.id
     }
 
-    private suspend fun applyDecisionLocked(t: TxEntity, action: AutoAction, lentAccountId: Long?, newLentName: String?, auto: Boolean): TxEntity {
+    private suspend fun applyDecisionLocked(t: TxEntity, action: AutoAction, accountId: Long?, newLentName: String?, auto: Boolean, categoryId: Long? = null): TxEntity {
         val incoming = kindOf(t).direction > 0
         val cats = db.categories().all()
         fun catType(id: Long?) = id?.let { i -> cats.firstOrNull { it.id == i }?.categoryType }
         when (action) {
-            AutoAction.MINE -> resolveLocked(t.id, t.amount, Dest.NONE, null, null)
+            AutoAction.MINE -> {
+                resolveLocked(t.id, t.amount, Dest.NONE, null, null)
+                if (categoryId != null) db.txs().get(t.id)?.let { db.txs().upsert(it.copy(categoryId = categoryId, categoryLocked = true)) }
+            }
             AutoAction.REPAID -> {
-                val lentId = if (auto) autoLentId(t.party, lentAccountId) else lentAccountId
+                val lentId = if (auto) autoLentId(t.party, accountId) else accountId
                 val newName = if (auto && lentId == null) t.party?.trim()?.ifBlank { null } else newLentName
                 resolveLocked(t.id, 0.0, Dest.LENT, if (newName.isNullOrBlank()) lentId else null, newName)
                 val u = db.txs().get(t.id) ?: return t
@@ -629,23 +677,65 @@ class Repository(val ctx: Context, val db: AppDb, val prefs: Prefs) {
                 db.txs().upsert(u.copy(needsReview = false, categoryId = cat, categoryLocked = u.categoryLocked || cat != u.categoryId))
             }
             AutoAction.INTERNAL -> {
-                db.txs().byLinked(t.id).filter { it.note == REIMBURSED }.forEach { db.txs().delete(it) }
+                clearLinks(t.id)
                 db.txs().upsert(t.copy(categoryId = internalId(cats), categoryLocked = true, personalAmount = null, needsReview = false))
+                db.accounts().all().firstOrNull { it.id == accountId && it.id != t.accountId && !it.archived }?.let { otherSide(t, it, cats) }
             }
             AutoAction.INCOME -> {
-                db.txs().byLinked(t.id).filter { it.note == REIMBURSED }.forEach { db.txs().delete(it) }
+                clearLinks(t.id)
                 val cat = if (catType(t.categoryId) == CategoryType.INCOME) t.categoryId else incomeCategory(cats)
                 // still waiting: the "how much to save" step comes next
                 db.txs().upsert(t.copy(categoryId = cat, categoryLocked = t.categoryLocked || cat != t.categoryId, personalAmount = null, needsReview = true))
             }
             AutoAction.NOT_INCOME -> {
-                db.txs().byLinked(t.id).filter { it.note == REIMBURSED }.forEach { db.txs().delete(it) }
+                clearLinks(t.id)
                 val received = cats.firstOrNull { it.key == "received" }?.id ?: internalId(cats)
                 val cat = if (catType(t.categoryId) == CategoryType.INCOME) received else t.categoryId
                 db.txs().upsert(t.copy(categoryId = cat, categoryLocked = t.categoryLocked || cat != t.categoryId, personalAmount = null, needsReview = false))
             }
         }
         return db.txs().get(t.id) ?: t
+    }
+
+    private fun convert(amount: Double, from: String, to: String): Double = when {
+        from == to -> amount
+        from == "USD" -> amount * prefs.usdRate
+        to == "USD" -> amount / prefs.usdRate
+        else -> amount
+    }
+
+    /** Removes the transactions an earlier decision about [txId] created. */
+    private suspend fun clearLinks(txId: Long) =
+        db.txs().byLinked(txId).filter { it.note == REIMBURSED || it.note == MOVED }.forEach { db.txs().delete(it) }
+
+    /** Other side of a transfer between my accounts: the bank's own transaction there if it already came, else a new one. */
+    private suspend fun otherSide(t: TxEntity, other: AccountEntity, cats: List<CategoryEntity>) {
+        val out = kindOf(t).direction < 0
+        val amount = convert(t.amount, t.currency, other.currency)
+        val real = db.txs().forAccountBetween(other.id, t.time - 2 * day, t.time + 2 * day).firstOrNull {
+            it.smsHash != null && it.linkedTxId == null && it.personalAmount == null && !it.excluded && it.currency == other.currency &&
+                kindOf(it).direction == -kindOf(t).direction && abs(it.amount - amount) < 0.01
+        }
+        if (real != null) {
+            db.txs().upsert(real.copy(categoryId = internalId(cats), categoryLocked = true, linkedTxId = t.id, needsReview = false))
+            Notifier.cancel(ctx, real.id)
+            return
+        }
+        val kind = if (!out) TxKind.MANUAL_OUT else if (other.accountType == AccountType.CREDIT_CARD) TxKind.CC_PAYMENT else TxKind.MANUAL_IN
+        db.txs().upsert(TxEntity(
+            accountId = other.id, time = t.time, amount = amount, currency = other.currency, kind = kind.name,
+            categoryId = internalId(cats), categoryLocked = true, party = t.party, note = MOVED, linkedTxId = t.id,
+        ))
+    }
+
+    /** The bank's message for a transfer side the user already told us about replaces the one the app created. */
+    private suspend fun matchMoved(t: TxEntity, cats: List<CategoryEntity>): TxEntity {
+        if (t.linkedTxId != null || kindOf(t) !in setOf(TxKind.TRANSFER_IN, TxKind.TRANSFER_OUT, TxKind.DEPOSIT)) return t
+        val made = db.txs().forAccountBetween(t.accountId, t.time - 2 * day, t.time + 2 * day).firstOrNull {
+            it.note == MOVED && it.smsHash == null && it.currency == t.currency && kindOf(it).direction == kindOf(t).direction && abs(it.amount - t.amount) < 0.01
+        } ?: return t
+        db.txs().delete(made)
+        return t.copy(categoryId = internalId(cats), categoryLocked = true, linkedTxId = made.linkedTxId, needsReview = false).also { db.txs().upsert(it) }
     }
 
     private fun internalId(cats: List<CategoryEntity>) = cats.firstOrNull { it.key == "internal" }?.id
@@ -693,7 +783,8 @@ class Repository(val ctx: Context, val db: AppDb, val prefs: Prefs) {
                 .forEach { db.txs().delete(it) }
             val debit = near.firstOrNull { kindOf(it) == TxKind.TRANSFER_OUT && it.accountId !in cards && abs(it.amount - t.amount) < 0.01 && !it.categoryLocked }
             if (debit != null) {
-                db.txs().upsert(debit.copy(categoryId = internal, linkedTxId = t.id))
+                db.txs().upsert(debit.copy(categoryId = internal, linkedTxId = t.id, needsReview = false))
+                Notifier.cancel(ctx, debit.id)
                 return t.copy(linkedTxId = debit.id).also { db.txs().upsert(it) }
             }
         }
@@ -765,7 +856,16 @@ class Repository(val ctx: Context, val db: AppDb, val prefs: Prefs) {
     }
 
     suspend fun saveTx(t: TxEntity): Long = db.txs().upsert(t)
-    suspend fun deleteTx(t: TxEntity) = db.txs().delete(t)
+    suspend fun deleteTx(t: TxEntity) = db.withTransaction { clearLinks(t.id); db.txs().delete(t) }
+
+    /** Records an unexplained bank difference as a transaction right before [g]'s, waiting for the user's answer. */
+    suspend fun explainGap(g: Snapshot.Gap) = mutex.withLock {
+        db.txs().upsert(TxEntity(
+            accountId = g.account.id, time = g.tx.time - 1, amount = abs(g.amount), currency = g.account.currency,
+            kind = (if (g.amount < 0) TxKind.MANUAL_OUT else TxKind.MANUAL_IN).name,
+            categoryId = internalId(db.categories().all()), categoryLocked = true, note = GAP, needsReview = true,
+        ))
+    }
 
     enum class Dest { CASH, LENT, NONE }
 
@@ -797,7 +897,7 @@ class Repository(val ctx: Context, val db: AppDb, val prefs: Prefs) {
         val t = db.txs().get(txId) ?: return
         val incoming = kindOf(t).direction > 0
         val p = personal.coerceIn(0.0, t.amount)
-        db.txs().byLinked(t.id).filter { it.note == REIMBURSED }.forEach { db.txs().delete(it) }
+        clearLinks(t.id)
         db.txs().upsert(t.copy(personalAmount = if (abs(p - t.amount) < 0.005) null else p, needsReview = if (incoming) t.needsReview else false))
         val rest = t.amount - p
         if (rest < 0.005 || dest == Dest.NONE) return
@@ -806,7 +906,7 @@ class Repository(val ctx: Context, val db: AppDb, val prefs: Prefs) {
         val acc = if (dest == Dest.LENT || incoming) lentAccount(t.party, lentAccountId, newLentName).also { prefs.lastLent = it.id }
         else db.accounts().all().firstOrNull { it.accountType == AccountType.CASH && !it.archived }
             ?: AccountEntity(name = "Cash", type = AccountType.CASH.name, sortOrder = 3).let { it.copy(id = db.accounts().upsert(it)) }
-        val amountInAcc = if (t.currency == acc.currency) rest else if (t.currency == "USD") rest * prefs.usdRate else rest
+        val amountInAcc = convert(rest, t.currency, acc.currency)
         db.txs().upsert(TxEntity(
             accountId = acc.id, time = t.time, amount = amountInAcc, currency = acc.currency,
             kind = (if (incoming) TxKind.MANUAL_OUT else TxKind.MANUAL_IN).name,

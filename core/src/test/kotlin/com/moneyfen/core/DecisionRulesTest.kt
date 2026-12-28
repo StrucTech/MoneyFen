@@ -44,7 +44,7 @@ class DecisionRulesTest {
 
     @Test fun choicesByDirection() {
         assertEquals(listOf(AutoAction.MINE, AutoAction.REPAID, AutoAction.INTERNAL), DecisionRules.choices(-1))
-        assertEquals(listOf(AutoAction.REPAID, AutoAction.INCOME, AutoAction.NOT_INCOME), DecisionRules.choices(1))
+        assertEquals(listOf(AutoAction.REPAID, AutoAction.INTERNAL, AutoAction.INCOME, AutoAction.NOT_INCOME), DecisionRules.choices(1))
     }
 
     @Test fun parse() {
@@ -54,10 +54,22 @@ class DecisionRulesTest {
     }
 
     @Test fun askIncomingOnlyForUnknownTransfers() {
-        assertTrue(DecisionRules.askIncoming(TxKind.TRANSFER_IN, "New Person", known = false))
-        assertFalse(DecisionRules.askIncoming(TxKind.TRANSFER_IN, "Client A", known = true))
-        assertFalse(DecisionRules.askIncoming(TxKind.TRANSFER_IN, null, known = false))
-        assertFalse(DecisionRules.askIncoming(TxKind.SALARY, "Employer", known = false))
-        assertFalse(DecisionRules.askIncoming(TxKind.DEPOSIT, "ATM", known = false))
+        assertTrue(DecisionRules.askIncoming(TxKind.TRANSFER_IN, known = false))
+        assertFalse(DecisionRules.askIncoming(TxKind.TRANSFER_IN, known = true))
+        assertFalse(DecisionRules.askIncoming(TxKind.SALARY, known = false))
+        assertFalse(DecisionRules.askIncoming(TxKind.DEPOSIT, known = false))
+    }
+
+    @Test fun askEveryTransferOut() {
+        assertTrue(DecisionRules.askOutgoing(TxKind.TRANSFER_OUT))
+        assertFalse(DecisionRules.askOutgoing(TxKind.PURCHASE))
+        assertFalse(DecisionRules.askOutgoing(TxKind.ATM_WITHDRAWAL))
+        assertFalse(DecisionRules.askOutgoing(TxKind.TRANSFER_IN))
+    }
+
+    @Test fun internalWorksBothWays() {
+        val r = listOf(AutoRule("My Savings", AutoAction.INTERNAL))
+        assertEquals(AutoAction.INTERNAL, DecisionRules.pick(r, "my savings", -1))
+        assertEquals(AutoAction.INTERNAL, DecisionRules.pick(r, "my savings", 1))
     }
 }

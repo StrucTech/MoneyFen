@@ -40,13 +40,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.moneyfen.app.app
 import com.moneyfen.app.data.AccountType
 import com.moneyfen.app.data.Repository
 import com.moneyfen.app.data.Snapshot
 import com.moneyfen.app.data.kindOf
 import com.moneyfen.app.data.monthRange
+import kotlinx.coroutines.launch
 import kotlin.math.abs
 
 /** Every money movement of one account with the balance right after it. */
@@ -58,6 +61,9 @@ fun AccountHistoryScreen(snap: Snapshot, accountId: Long) {
     var offset by rememberSaveable { mutableIntStateOf(0) }
     var allTime by rememberSaveable { mutableStateOf(false) }
     var help by remember { mutableStateOf<String?>(null) }
+    var gap by remember { mutableStateOf<Snapshot.Gap?>(null) }
+    val repo = LocalRepo.current
+    val ctx = LocalContext.current
 
     Column(Modifier.fillMaxSize()) {
         TopAppBar(windowInsets = WindowInsets(0, 0, 0, 0),
@@ -94,7 +100,7 @@ fun AccountHistoryScreen(snap: Snapshot, accountId: Long) {
                 val ins = inPeriod.mapNotNull { it.first }.filter { kindOf(it).direction > 0 }.sumOf { snap.toEgp(it.amount, it.currency) }
                 val outs = inPeriod.mapNotNull { it.first }.filter { kindOf(it).direction < 0 }.sumOf { snap.toEgp(it.amount, it.currency) }
                 val gaps = inPeriod.sumOf { it.second.gap }
-                SectionCard(label + tr(" now: ", " دلوقتي: ") + money(abs(av.balance))) {
+                SectionCard(if (a.accountType == AccountType.LENT) personBalance(av.balanceEgp) else label + tr(" now: ", " دلوقتي: ") + money(shown(av.balance))) {
                     if (opening != null) LabelValue(tr("At the start", "في الأول"), money(shown(opening)))
                     LabelValue(tr("Money in", "دخل للحساب"), "+" + money(ins), amountColor(1.0))
                     LabelValue(tr("Money out", "خرج من الحساب"), "−" + money(outs), amountColor(-1.0))
@@ -118,9 +124,24 @@ fun AccountHistoryScreen(snap: Snapshot, accountId: Long) {
                             modifier = Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainer).padding(horizontal = 16.dp, vertical = 4.dp))
                     }
                 }
-                item(key = "r$i") { HistoryRow(snap, t, p, isCard, onHelp = { help = it }) { t?.let { nav.navigate("tx/${it.id}") } } }
+                item(key = "r$i") { HistoryRow(snap, t, p, isCard, onHelp = { help = it }, onGap = { if (t != null) gap = Snapshot.Gap(t, a, p.gap) }) { t?.let { nav.navigate("tx/${it.id}") } } }
             }
         }
+    }
+
+    gap?.let { g ->
+        AlertDialog(
+            onDismissRequest = { gap = null },
+            title = { Text(tr("Bank difference", "فرق البنك") + " " + signedText(g.amount)) },
+            text = { Text((if (g.amount < 0) tr("This money left the account without a message. Where did it go?", "الفلوس دي خرجت من الحساب من غير رسالة. راحت فين؟")
+                else tr("This money came in without a message. Where from?", "الفلوس دي دخلت الحساب من غير رسالة. جت منين؟")) + "\n" +
+                tr("Your answer is recorded as a transaction; the balance doesn't change.", "إجابتك هتتسجل معاملة، والرصيد مش هيتغير.")) },
+            confirmButton = { TextButton(onClick = {
+                ctx.app.appScope.launch { repo.explainGap(g) }
+                gap = null; nav.navigate("decide")
+            }) { Text(tr("Answer", "جاوب")) } },
+            dismissButton = { TextButton(onClick = { gap = null }) { Text(tr("Later", "بعدين")) } },
+        )
     }
 
     help?.let { k ->
@@ -139,7 +160,7 @@ fun AccountHistoryScreen(snap: Snapshot, accountId: Long) {
 
 @Composable
 private fun HistoryRow(snap: Snapshot, t: com.moneyfen.app.data.TxEntity?, p: com.moneyfen.core.BalancePoint, isCard: Boolean,
-                       onHelp: (String) -> Unit, onClick: () -> Unit) {
+                       onHelp: (String) -> Unit, onGap: () -> Unit, onClick: () -> Unit) {
     val bal = if (isCard) -p.balance else p.balance
     Column(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -162,9 +183,9 @@ private fun HistoryRow(snap: Snapshot, t: com.moneyfen.app.data.TxEntity?, p: co
                 modifier = if (p.confirmed) Modifier.clickable { onHelp("ok") } else Modifier)
         }
         if (abs(p.gap) > 0.009) Text(
-            "⚠️ " + tr("Bank difference ", "فرق البنك ") + signedText(if (isCard) -p.gap else p.gap) + tr(" (fees / unrecorded) ⓘ", " (رسوم / حركة مش متسجلة) ⓘ"),
+            "⚠️ " + tr("Bank difference ", "فرق البنك ") + signedText(if (isCard) -p.gap else p.gap) + tr(" — where did it go? ›", " — راح فين؟ ›"),
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error,
-            modifier = Modifier.clickable { onHelp("gap") })
+            modifier = Modifier.clickable { onGap() })
     }
     HorizontalDivider()
 }

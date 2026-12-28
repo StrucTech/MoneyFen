@@ -37,8 +37,10 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.moneyfen.app.app
 import com.moneyfen.app.data.AccountEntity
 import com.moneyfen.app.data.CategoryType
 import com.moneyfen.app.data.GoalEntity
@@ -58,6 +60,7 @@ fun PlanScreen(snap: Snapshot) {
     var editBudgets by remember { mutableStateOf(false) }
     var move by remember { mutableStateOf<Pair<GoalEntity, Int>?>(null) }
     var transfer by remember { mutableStateOf<GoalEntity?>(null) }
+    var delete by remember { mutableStateOf<GoalEntity?>(null) }
     var pct by remember { mutableFloatStateOf(repo.prefs.savingsPercent.toFloat()) }
 
     // Average of the last 3 complete months, for context
@@ -96,9 +99,14 @@ fun PlanScreen(snap: Snapshot) {
                         val pot = g.target <= 0
                         val monthly = if (pot) 0.0 else PlanMath.monthlyNeeded(g.target, current, System.currentTimeMillis(), g.deadline)
                         Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
                             if (pot) ClickRow("${g.emoji} ${g.name}", tr("Open savings pot", "تحويش مفتوح"), money(current, false)) { nav.navigate("goal/${g.id}") }
                             else ClickRow("${g.emoji} ${g.name}", "${money(current, false)} / ${money(g.target, false)} · ${dateFmt(g.deadline)}",
                                 if (current >= g.target) "✅" else "${(current / g.target * 100).toInt()}%") { nav.navigate("goal/${g.id}") }
+                            }
+                            IconButton(onClick = { delete = g }) { Icon(Icons.Default.Delete, tr("Delete goal", "امسح الهدف")) }
+                            }
                             if (!pot) ProgressLine((current / g.target).toFloat())
                             g.accountId?.let { aid -> snap.accountById[aid] }?.let { av ->
                                 val split = snap.goalSplit(g).filter { it.second > 0.004 }
@@ -179,6 +187,8 @@ fun PlanScreen(snap: Snapshot) {
             dismissButton = { TextButton(onClick = { move = null }) { Text(tr("Cancel", "إلغاء")) } },
         )
     }
+
+    delete?.let { g -> DeleteGoalDialog(snap, g, onDeleted = {}) { delete = null } }
 
     transfer?.let { g ->
         val split = snap.goalSplit(g).filter { it.second > 0.004 }
@@ -320,5 +330,18 @@ fun GoalEditScreen(snap: Snapshot, id: Long) {
             }
         }
     }
-    if (confirm) ConfirmDialog(tr("Delete goal?", "تمسح الهدف؟"), g0.name, { scope.launch { repo.deleteGoal(g0); nav.popBackStack() } }, { confirm = false })
+    if (confirm) DeleteGoalDialog(snap, g0, onDeleted = { nav.popBackStack() }) { confirm = false }
+}
+
+/** Confirms deleting a goal and says what happens to its money. */
+@Composable
+private fun DeleteGoalDialog(snap: Snapshot, g: GoalEntity, onDeleted: () -> Unit, onDismiss: () -> Unit) {
+    val repo = LocalRepo.current
+    val ctx = LocalContext.current
+    val back = snap.goalSplit(g).filter { it.second > 0.5 }
+    val text = if (back.isEmpty()) tr("No money is reserved for it.", "مفيش فلوس محجوزة ليه.")
+        else tr("The money stays in your accounts and becomes free to spend:", "الفلوس هتفضل في حساباتك وترجع متاحة للصرف:") + "\n" +
+            back.map { (aid, v) -> (snap.accountById[aid]?.account?.name ?: "?") + ": " + money(v, false) }.joinToString("\n")
+    ConfirmDialog(tr("Delete goal?", "تمسح الهدف؟"), "${g.emoji} ${g.name}\n$text",
+        { ctx.app.appScope.launch { repo.deleteGoal(g) }; onDeleted() }, onDismiss)
 }

@@ -15,6 +15,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
@@ -32,17 +33,22 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.moneyfen.app.app
+import com.moneyfen.app.data.AccountType
+import com.moneyfen.app.data.AccountView
 import com.moneyfen.app.data.Prices
 import com.moneyfen.app.data.Snapshot
 import com.moneyfen.app.data.monthRange
+import kotlinx.coroutines.launch
 import kotlin.math.abs
 
 /**
  * Simple home (prefs.simpleUi on): one big number first, details folded away.
- * Top to bottom: needs your decision · you can spend today · you can spend (folded) · net worth (folded) ·
- * my accounts · one line of prices. Everything the old [HomeScreen] shows is still here, further down or folded.
+ * Top to bottom: needs your decision · bank difference · you can spend today · you can spend · my accounts · people ·
+ * net worth (folded) · one line of prices. Everything the old [HomeScreen] shows is still here, further down or folded.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -64,6 +70,8 @@ fun HomeScreenSimple(snap: Snapshot) {
         LazyColumn(Modifier.fillMaxSize()) {
             if (snap.toReview.isNotEmpty()) item(key = "decide") { DecideCard(snap) }
 
+            item(key = "gap") { GapCard(snap) }
+
             if (snap.accounts.isEmpty()) item(key = "empty") {
                 SectionCard(tr("No accounts yet", "لسه مفيش حسابات")) {
                     Text(tr("Import your bank SMS from Settings, or add an account manually.", "استورد رسايل البنك من الإعدادات، أو ضيف حساب بإيدك."))
@@ -71,8 +79,10 @@ fun HomeScreenSimple(snap: Snapshot) {
             } else {
                 item(key = "today") { TodayCard(snap) }
                 item(key = "canSpend") {
-                    CollapsibleCard(tr("You can spend", "معاك تصرف"), key = "canSpend", help = "canSpend") { SafeDetails(snap) }
+                    CollapsibleCard(tr("You can spend", "معاك تصرف"), key = "canSpendOpen", help = "canSpend", defaultCollapsed = false) { SafeDetails(snap) }
                 }
+                item(key = "accounts") { AccountsCard(snap) }
+                item(key = "people") { PeopleCard(snap) }
                 item(key = "netWorth") {
                     CollapsibleCard(tr("Net worth", "صافي الثروة"), key = "netWorth", help = "netWorth") {
                         Text(money(snap.netWorth, currency = "EGP"), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, color = amountColor(snap.netWorth))
@@ -82,7 +92,6 @@ fun HomeScreenSimple(snap: Snapshot) {
                         NetWorthToggles(snap)
                     }
                 }
-                item(key = "accounts") { AccountsCard(snap) }
             }
 
             item(key = "prices") { PricesLine(snap.accounts.any { it.account.isHolding }) }
@@ -149,26 +158,77 @@ private fun TodayCard(snap: Snapshot) {
     }
 }
 
-/** Short list: name + amount; tap opens the account. */
+/** A bank difference with no explanation yet: "where did it go?" */
+@Composable
+private fun GapCard(snap: Snapshot) {
+    val repo = LocalRepo.current
+    val nav = LocalNav.current
+    val ctx = LocalContext.current
+    val ignored = repo.prefs.gapIgnored
+    val g = remember(snap, ignored) { snap.openGaps(ignored) }.firstOrNull() ?: return
+    val out = g.amount < 0
+    SectionCard(tr("⚠️ Bank difference", "⚠️ فرق البنك"), help = "gap") {
+        Text(if (out) tr("${money(-g.amount)} left ${g.account.name} without a message. Where did it go?", "${money(-g.amount)} خرجوا من ${g.account.name} من غير رسالة. راحوا فين؟")
+            else tr("${money(g.amount)} came into ${g.account.name} without a message. Where from?", "${money(g.amount)} دخلوا ${g.account.name} من غير رسالة. جم منين؟"))
+        Text(dateFmt(g.tx.time, "dd MMM HH:mm"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = { ctx.app.appScope.launch { repo.explainGap(g) }; nav.navigate("decide") }) { Text(tr("Answer", "جاوب")) }
+            TextButton(onClick = { repo.prefs.gapIgnored = ignored + g.tx.id }) { Text(tr("Ignore", "تجاهل")) }
+        }
+    }
+}
+
+/** Real balance of every account, and under it what goals hold and what's left. Tap opens the account. */
 @Composable
 private fun AccountsCard(snap: Snapshot) {
     val nav = LocalNav.current
-    val list = snap.accounts.filter { !it.account.archived }
-        .sortedBy { it.account.accountType.ordinal }
+    val list = snap.accounts.filter { !it.account.archived && !isPerson(it) }.sortedBy { it.account.accountType.ordinal }
+    if (list.isEmpty()) return
     SectionCard(tr("My accounts", "حساباتي")) {
         list.forEach { av ->
             val a = av.account
-            val hasGoals = snap.reserved(a.id) > 0
-            val shown = if (hasGoals) snap.free(av) else av.balanceEgp
-            // Same rule as the old home: debts shown as positive, free balance after goals keeps its sign
-            val amountText = if (hasGoals && shown < 0) "−" + money(abs(shown), decimals = false) else money(abs(shown), decimals = false)
-            Row(
-                Modifier.fillMaxWidth().clickable { nav.navigate(if (a.isHolding) "account/${a.id}" else "history/${a.id}") }.padding(vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(a.accountType.emoji + "  " + a.name, Modifier.weight(1f), maxLines = 1)
-                Text(amountText, color = amountColor(shown), fontWeight = FontWeight.Medium)
+            Column(Modifier.fillMaxWidth().clickable { nav.navigate(if (a.isHolding) "account/${a.id}" else "history/${a.id}") }.padding(vertical = 8.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(a.accountType.emoji + "  " + a.name, Modifier.weight(1f), maxLines = 1)
+                    val debt = a.accountType.liability && av.balanceEgp < -0.5
+                    Text((if (debt) tr("you owe ", "عليك ") else "") + money(if (debt) -av.balanceEgp else av.balanceEgp, decimals = false),
+                        color = amountColor(av.balanceEgp), fontWeight = FontWeight.Medium)
+                }
+                if (snap.reserved(a.id) > 0.5) {
+                    val free = snap.toEgp(av.balance, a.currency) - snap.reserved(a.id)
+                    val goals = snap.goals.mapNotNull { g ->
+                        val part = snap.goalSplit(g).filter { it.first == a.id }.sumOf { it.second }
+                        if (part > 0.5) "${g.emoji} ${g.name} " + money(part, decimals = false) else null
+                    }.joinToString(" · ")
+                    Text(goals + if (free < -0.5) "" else tr(" · free ", " · متاح ") + money(free, decimals = false),
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (free < -0.5) Text(tr("⚠️ Goals are more than the balance by ", "⚠️ الأهداف أكتر من الرصيد بـ ") + money(-free, decimals = false),
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                }
             }
+        }
+    }
+}
+
+private fun isPerson(av: AccountView) = av.account.accountType == AccountType.LENT || av.account.accountType == AccountType.BORROWED
+
+/** One balance per person: who owes whom. Settled people stay behind one line. */
+@Composable
+private fun PeopleCard(snap: Snapshot) {
+    val nav = LocalNav.current
+    val people = snap.accounts.filter { !it.account.archived && isPerson(it) }
+    if (people.isEmpty()) return
+    val (settled, active) = people.partition { abs(it.balanceEgp) <= 0.5 }
+    var showSettled by remember { mutableStateOf(false) }
+    SectionCard(tr("Lent / borrowed", "السلف"), help = "borrowed") {
+        (active.sortedByDescending { abs(it.balanceEgp) } + if (showSettled) settled else emptyList()).forEach { av ->
+            Row(Modifier.fillMaxWidth().clickable { nav.navigate("history/${av.account.id}") }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("🤝  " + av.account.name, Modifier.weight(1f), maxLines = 1)
+                Text(personBalance(av.balanceEgp), color = amountColor(if (abs(av.balanceEgp) <= 0.5) 0.0 else av.balanceEgp), fontWeight = FontWeight.Medium)
+            }
+        }
+        if (settled.isNotEmpty()) TextButton(onClick = { showSettled = !showSettled }) {
+            Text(if (showSettled) tr("Hide settled", "اخفي الخالصين") else tr("Settled (${settled.size})", "خالصين (${settled.size})"))
         }
     }
 }

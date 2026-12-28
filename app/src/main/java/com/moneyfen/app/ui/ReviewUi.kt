@@ -256,6 +256,7 @@ fun SafeDetails(snap: com.moneyfen.app.data.Snapshot) {
         if (s.owed > 0) LabelValue(tr("+ Owed to you", "+ ليك عند الناس"), money(s.owed), help = "owedToMe")
         if (s.reserved > 0) LabelValue(tr("− Reserved for goals", "− محجوز للأهداف"), money(s.reserved), help = "saved")
         if (s.cardDebt > 0) LabelValue(tr("− Credit card debt", "− مديونية الكريديت"), money(s.cardDebt), help = "cardDebt")
+        if (s.iOwe > 0) LabelValue(tr("− You owe people", "− عليك لناس"), money(s.iOwe), help = "borrowed")
         if (s.safe < 0) Text(tr("You're spending money you don't have — pay the card from savings or cut spending.",
             "انت بتصرف فلوس مش معاك — الكارت أكتر من المتاح بعد التحويش."), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
         DailyBlock(snap)
@@ -277,12 +278,22 @@ fun SafeDetails(snap: com.moneyfen.app.data.Snapshot) {
     }
 }
 
-/** Pick (or create) the receivable account: who owes me. */
+/** A person's running balance in words: who owes whom. */
 @Composable
-fun LentPicker(lents: List<AccountEntity>, selected: Long?, onSelect: (Long?) -> Unit, newName: String, onNewName: (String) -> Unit) {
-    if (lents.isNotEmpty()) Picker(tr("Who will pay you back", "مين هيرجعلك الفلوس"), listOf<AccountEntity?>(null) + lents,
+fun personBalance(v: Double): String = when {
+    v > 0.5 -> tr("owes you ", "ليك ") + money(v, decimals = false)
+    v < -0.5 -> tr("you owe ", "عليك ") + money(-v, decimals = false)
+    else -> tr("settled", "خالصين")
+}
+
+/** Pick (or create) a person I lend to / borrow from. */
+@Composable
+fun LentPicker(lents: List<AccountEntity>, selected: Long?, onSelect: (Long?) -> Unit, newName: String, onNewName: (String) -> Unit,
+               label: String = tr("Who will pay you back", "مين هيرجعلك الفلوس")) {
+    val snap = LocalSnap.current
+    if (lents.isNotEmpty()) Picker(label, listOf<AccountEntity?>(null) + lents,
         if (newName.isNotBlank()) null else lents.firstOrNull { it.id == selected },
-        { it?.let { a -> "🤝 ${a.name}" } ?: tr("+ New person / client", "+ شخص / عميل جديد") }, { onSelect(it?.id); if (it != null) onNewName("") })
+        { it?.let { a -> "🤝 ${a.name} · " + personBalance(snap.accountById[a.id]?.balanceEgp ?: 0.0) } ?: tr("+ New person / client", "+ شخص / عميل جديد") }, { onSelect(it?.id); if (it != null) onNewName("") })
     if (lents.isEmpty() || selected == null || newName.isNotBlank())
         TextField1(tr("Name (e.g. client name)", "الاسم (مثلاً اسم العميل)"), newName, onNewName)
 }

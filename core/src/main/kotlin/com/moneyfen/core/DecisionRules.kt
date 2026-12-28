@@ -2,12 +2,13 @@ package com.moneyfen.core
 
 /**
  * What the app does by itself with a transaction instead of asking ("always do this with <name>").
- * REPAID depends on the direction: money out = someone will pay me back; money in = a repayment of what I'm owed.
+ * REPAID moves the running balance with a person: money out = I lent / paid back; money in = they repaid / I borrowed.
+ * INTERNAL = to / from another account of mine.
  */
 enum class AutoAction(val forOut: Boolean, val forIn: Boolean) {
     MINE(forOut = true, forIn = false),
     REPAID(forOut = true, forIn = true),
-    INTERNAL(forOut = true, forIn = false),
+    INTERNAL(forOut = true, forIn = true),
     INCOME(forOut = false, forIn = true),
     NOT_INCOME(forOut = false, forIn = true);
 
@@ -37,9 +38,11 @@ object DecisionRules {
     }
 
     /**
-     * Should money coming in be asked about? Only transfers from someone the rules don't know yet
-     * ([known] = a rule already decides what it is: a category or an "always" action).
+     * Should money coming in be asked about? Transfers the rules don't know yet, with or without a name
+     * ([known] = a category rule or "always income" already decides what it is).
      */
-    fun askIncoming(kind: TxKind, party: String?, known: Boolean): Boolean =
-        kind == TxKind.TRANSFER_IN && !party.isNullOrBlank() && !known
+    fun askIncoming(kind: TxKind, known: Boolean): Boolean = kind == TxKind.TRANSFER_IN && !known
+
+    /** Every transfer out is asked about; an "always" rule answers for the repeated ones. */
+    fun askOutgoing(kind: TxKind): Boolean = kind == TxKind.TRANSFER_OUT
 }

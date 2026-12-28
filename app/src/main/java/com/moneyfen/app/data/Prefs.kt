@@ -76,6 +76,14 @@ class Prefs(context: Context) {
     var askIncoming: Boolean
         get() = sp.getBoolean("askIncoming", true)
         set(v) { sp.edit { putBoolean("askIncoming", v) }; bump() }
+    /** Ask what every transfer out was for (expense, a person, another account of mine). */
+    var askOutgoing: Boolean
+        get() = sp.getBoolean("askOutgoing", true)
+        set(v) { sp.edit { putBoolean("askOutgoing", v) }; bump() }
+    /** Transactions whose bank difference the user chose not to explain. */
+    var gapIgnored: Set<Long>
+        get() = (sp.getString("gapIgnored", "") ?: "").split(',').mapNotNull { it.toLongOrNull() }.toSet()
+        set(v) { sp.edit { putString("gapIgnored", v.joinToString(",")) }; bump() }
 
     // Saving from income
     var askSalary: Boolean
@@ -182,7 +190,7 @@ class Prefs(context: Context) {
         "safeExclude" to safeExclude.joinToString(","), "cycleMode" to cycleMode, "includeLent" to includeLent.toString(),
         "ipnFee" to ipnFee.toString(), "ipnFeePct" to ipnFeePct.toString(), "ipnFeeMin" to ipnFeeMin.toString(),
         "ipnFeeMax" to ipnFeeMax.toString(), "ipnFeeSince" to ipnFeeSince.toString(), "cycleDay" to cycleDay.toString(),
-        "askIncoming" to askIncoming.toString(),
+        "askIncoming" to askIncoming.toString(), "askOutgoing" to askOutgoing.toString(), "gapIgnored" to gapIgnored.joinToString(","),
     )
 
     fun importMap(m: Map<String, String>) {
@@ -208,6 +216,8 @@ class Prefs(context: Context) {
         m["ipnFeeSince"]?.toLongOrNull()?.let { ipnFeeSince = it }
         m["cycleDay"]?.toIntOrNull()?.let { cycleDay = it }
         m["askIncoming"]?.toBooleanStrictOrNull()?.let { askIncoming = it }
+        m["askOutgoing"]?.toBooleanStrictOrNull()?.let { askOutgoing = it }
+        m["gapIgnored"]?.let { v -> gapIgnored = v.split(',').mapNotNull { it.toLongOrNull() }.toSet() }
         m["safeExclude"]?.let { v -> safeExclude = v.split(',').mapNotNull { it.toLongOrNull() }.toSet() }
     }
 }

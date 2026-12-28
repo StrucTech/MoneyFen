@@ -261,6 +261,14 @@ fun TxEditScreen(snap: Snapshot, id: Long, accountId: Long) {
                     else nav.popBackStack()
                 }
             }) { Text(tr("Save", "حفظ")) }
+            if (id == 0L) OutlinedButton(modifier = Modifier.fillMaxWidth(), onClick = {
+                val amt = parseNum(amount) ?: return@OutlinedButton
+                scope.launch {
+                    repo.saveTx(t0.copy(amount = abs(amt), kind = kind.name, accountId = acc, categoryId = cat, party = party.ifBlank { null },
+                        note = note.ifBlank { null }, time = time, currency = currency, categoryLocked = true, needsReview = true))
+                    nav.navigate("decide") { popUpTo("tx/{id}?account={account}") { inclusive = true } }
+                }
+            }) { Text(tr("Lent, borrowed or between my accounts…", "سلفة أو استلاف أو بين حساباتي…")) }
             if (existing != null && !existing.party.isNullOrBlank()) {
                 OutlinedButton(onClick = { showRule = true }, modifier = Modifier.fillMaxWidth()) {
                     Text(tr("Always categorize \"${existing.party}\" like this", "صنّف \"${existing.party}\" كده على طول"))

@@ -47,8 +47,8 @@ object HelpTexts {
             "If you spend more or less today, this is what you'll be allowed each day starting tomorrow." to
                 "لو صرفت أكتر/أقل النهارده، ده اللي هيبقى مسموح كل يوم من بكره."),
         "canSpend" to (
-            "You can spend = money in your accounts + what people owe you (if enabled) − saved in jars − credit card debt." to
-                "معاك تصرف = فلوس حساباتك + اللي ليك عند الناس (لو مفعّل) − المتحوّش − مديونية الكريديت."),
+            "You can spend = money in your accounts + what people owe you (if enabled) − saved in jars − credit card debt − what you owe people." to
+                "معاك تصرف = فلوس حساباتك + اللي ليك عند الناس (لو مفعّل) − المتحوّش − مديونية الكريديت − اللي عليك لناس."),
         "saved" to (
             "Saved: money set aside in your jars. It's still in your account but isn't counted in \"you can spend\"." to
                 "المتحوّش: فلوس محجوزة في حصّالاتك. لسه في حسابك بس مش محسوبة في \"معاك تصرف\"."),
@@ -82,6 +82,15 @@ object HelpTexts {
         "income" to (
             "Income = counted in your income and in your saving percent." to
                 "دخل = بيتحسب في دخلك ونسبة التحويش."),
+        "payBack" to (
+            "Paying back = not an expense; it reduces what you owe that person." to
+                "بسدد سلفة = مش مصروف، بيقلل اللي عليك للشخص."),
+        "borrowed" to (
+            "Each person has one balance. If they owe you 3,500 and you borrow 5,000, you owe them 1,500, and that is taken out of what you can spend." to
+                "كل شخص ليه رصيد واحد. لو ليك عنده ٣٥٠٠ واستلفت منه ٥٠٠٠ يبقى عليك ١٥٠٠، وبتتخصم من اللي معاك تصرفه."),
+        "gap" to (
+            "The bank's message showed a different balance than the app worked out, so a movement is missing. Say what it was and it gets recorded." to
+                "رسالة البنك قالت رصيد غير اللي التطبيق حسبه، يعني فيه حركة ناقصة. قول كانت إيه وهتتسجل."),
         "repayment" to (
             "Repayment = reduces what that person owes you." to
                 "سداد = بيقلل اللي ليك عند الشخص."),

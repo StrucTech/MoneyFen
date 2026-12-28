@@ -86,8 +86,9 @@ fun tr(en: String, ar: String): String = if (isAr()) ar else en
 private val moneyFormat = DecimalFormat("#,##0.00", DecimalFormatSymbols(Locale.US))
 private val moneyFormat0 = DecimalFormat("#,##0", DecimalFormatSymbols(Locale.US))
 
-fun fmt(v: Double): String = moneyFormat.format(v)
-fun fmt0(v: Double): String = moneyFormat0.format(v)
+// Rounded-to-zero values must not show as "-0"
+fun fmt(v: Double): String = moneyFormat.format(if (abs(v) < 0.005) 0.0 else v)
+fun fmt0(v: Double): String = moneyFormat0.format(if (abs(v) <= 0.5) 0.0 else v)
 
 /** Money with optional privacy mask. */
 @Composable

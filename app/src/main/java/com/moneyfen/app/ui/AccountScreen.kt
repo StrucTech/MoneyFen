@@ -95,6 +95,8 @@ fun AccountScreen(snap: Snapshot, id: Long) {
     }
     val hasRate = type in setOf(AccountType.CERTIFICATE, AccountType.DEPOSIT, AccountType.INVESTMENT, AccountType.BANK)
 
+    var iOwe by remember(id) { mutableStateOf((existing?.balance ?: 0.0) < -0.004) }
+    fun signed(v: Double) = if (type.liability || (type == AccountType.LENT && iOwe)) -abs(v) else if (type == AccountType.LENT) abs(v) else v
     val defaultName = tr0(type)
     fun build(): AccountEntity = a0.copy(
         name = name.ifBlank { defaultName }, type = type.name, currency = currency, bank = bank.ifBlank { null }?.uppercase(),
@@ -118,13 +120,15 @@ fun AccountScreen(snap: Snapshot, id: Long) {
             if (existing != null) {
                 val bal = existing.balance
                 SectionCard(tr("Balance", "الرصيد")) {
-                    Text(money(abs(bal), currency = currency), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, color = amountColor(bal))
+                    if (type == AccountType.LENT) Text(if (bal < 0) tr("You owe", "عليك له") else tr("Owes you", "ليك عنده"))
+                    Text(money(if (type.liability || type == AccountType.LENT) abs(bal) else bal, currency = currency), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, color = amountColor(bal))
                     if (type == AccountType.CREDIT_CARD && a0.creditLimit > 0) Text(tr("Available: ", "المتاح: ") + money(a0.creditLimit + bal))
                     val reserved = snap.reserved(id)
                     if (reserved > 0) {
                         LabelValue(tr("🎯 Reserved for goals", "🎯 محجوز للأهداف"), money(reserved))
-                        snap.goals.filter { it.accountId == id && !it.wholeAccount && it.saved > 0 }.forEach { g ->
-                            LabelValue("   ${g.emoji} ${g.name}", money(g.saved))
+                        snap.goals.forEach { g ->
+                            val part = snap.goalSplit(g).filter { it.first == id }.sumOf { it.second }
+                            if (part > 0.004) LabelValue("   ${g.emoji} ${g.name}", money(part))
                         }
                         LabelValue(tr("Free to spend", "المتاح للصرف"), money(bal - reserved), amountColor(bal - reserved))
                     }
@@ -140,6 +144,7 @@ fun AccountScreen(snap: Snapshot, id: Long) {
                         OutlinedButton(onClick = { buyMore = true }) { Text(tr("+ Bought more", "+ اشتريت تاني")) }
                     }
                     if (!isHolding) {
+                        if (type == AccountType.LENT) OweToggle(iOwe) { iOwe = it }
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             NumberField(
                                 if (type.liability) tr("Correct amount owed", "عدّل المديونية") else tr("Correct balance", "عدّل الرصيد"),
@@ -147,7 +152,7 @@ fun AccountScreen(snap: Snapshot, id: Long) {
                             )
                             Button(onClick = {
                                 val v = parseNum(balanceText) ?: return@Button
-                                scope.launch { repo.setBalance(a0, if (type.liability) -abs(v) else v); balanceText = "" }
+                                scope.launch { repo.setBalance(a0, signed(v)); balanceText = "" }
                             }) { Text(tr("Set", "حفظ")) }
                         }
                         Text(tr(
@@ -164,6 +169,7 @@ fun AccountScreen(snap: Snapshot, id: Long) {
             Picker(tr("Type", "النوع"), AccountType.entries, type, { "${it.emoji} " + tr0(it) }, { type = it })
             TextField1(tr("Name", "الاسم"), name, { name = it })
             Picker(tr("Currency", "العملة"), listOf("EGP", "USD"), currency, { it }, { currency = it })
+            if (id == 0L && type == AccountType.LENT) OweToggle(iOwe) { iOwe = it }
             if (id == 0L && !isHolding) NumberField(
                 if (type.liability) tr("Amount owed now", "المديونية الحالية") else tr("Current balance", "الرصيد الحالي"),
                 balanceText, { balanceText = it },
@@ -298,7 +304,7 @@ fun AccountScreen(snap: Snapshot, id: Long) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(tr("Include in net worth", "يدخل في حساب الثروة"), Modifier.weight(1f)); Switch(inNet, { inNet = it })
             }
-            if (id != 0L && type == AccountType.LENT && snap.includeLent) {
+            if (id != 0L && (type == AccountType.BORROWED || type == AccountType.LENT)) {
                 val counted = id !in snap.safeExclude
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(tr("Counts in \"safe to spend\"", "يدخل في \"الآمن تصرفه\""), Modifier.weight(1f))
@@ -321,7 +327,7 @@ fun AccountScreen(snap: Snapshot, id: Long) {
                     val newId = repo.saveAccount(a)
                     val init = parseNum(balanceText)
                     if (id == 0L && init != null && !isHolding) {
-                        repo.setBalance(a.copy(id = newId), if (type.liability) -abs(init) else init)
+                        repo.setBalance(a.copy(id = newId), signed(init))
                     }
                     if (isHolding && (if (isStock) source != "MANUAL" else auto)) ctx.app.appScope.launch { com.moneyfen.app.data.Prices.refreshAll(repo) }
                     nav.popBackStack()
@@ -372,6 +378,16 @@ fun AccountScreen(snap: Snapshot, id: Long) {
             }) { Text(tr("Delete", "امسح")) } },
             dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text(tr("Cancel", "إلغاء")) } },
         )
+    }
+}
+
+/** Which way a person's balance goes. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun OweToggle(iOwe: Boolean, onChange: (Boolean) -> Unit) {
+    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+        SegmentedButton(!iOwe, { onChange(false) }, SegmentedButtonDefaults.itemShape(0, 2)) { Text(tr("Owes me", "ليا عنده")) }
+        SegmentedButton(iOwe, { onChange(true) }, SegmentedButtonDefaults.itemShape(1, 2)) { Text(tr("I owe", "عليا له")) }
     }
 }
 
